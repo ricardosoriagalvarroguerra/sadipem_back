@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from typing import Optional
 
 class DatosSadipemSchema(BaseModel):
@@ -27,8 +27,7 @@ class DatosSadipemSchema(BaseModel):
     sector: Optional[str]
     região: Optional[str]
 
-    class Config:
-        orm_mode = True
+    model_config = ConfigDict(from_attributes=True)
 
 class RegionResponse(BaseModel):
     regiones: list[str]

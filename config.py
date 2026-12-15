@@ -41,6 +41,14 @@ if not SQLALCHEMY_DATABASE_URL:
 
 # Configuración de Redis
 REDIS_HOST = os.getenv("REDISHOST", "localhost")
-REDIS_PORT = int(os.getenv("REDISPORT", "6379"))
+# "or" en vez de un default: una variable vacía (p. ej. una referencia a un
+# servicio Redis borrado) no debe tumbar el arranque con int("").
+REDIS_PORT = int(os.getenv("REDISPORT") or 6379)
 REDIS_PASSWORD = os.getenv("REDISPASSWORD")
 REDIS_USER = os.getenv("REDISUSER")
+
+# Caché de respuestas (segundos). Los datos casi no cambian, y las respuestas
+# más usadas se recalculan en segundo plano antes de vencer (ver warmup.py).
+CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS") or 3600)
+# Cuánto puede reutilizar el navegador una respuesta sin volver a pedirla.
+BROWSER_CACHE_SECONDS = int(os.getenv("BROWSER_CACHE_SECONDS") or 300)

@@ -5,3 +5,4 @@ psycopg2-binary==2.9.13
 python-dotenv==1.2.4
 redis==8.2.1
 pydantic==2.14.4
+orjson==3.13.0
