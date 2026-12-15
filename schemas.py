@@ -29,6 +29,17 @@ class DatosSadipemSchema(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+class DatosResumenSchema(BaseModel):
+    id: str
+    tipo_ente: Optional[str]
+    ente: Optional[str]
+    RGF_clasificacion: Optional[str]
+    nombre_acreedor: Optional[str]
+    fecha_contratacion: Optional[str]
+    garantia_soberana: Optional[str]
+    tiempo_prestamo: Optional[float]
+    valor_usd: Optional[float]
+
 class RegionResponse(BaseModel):
     regiones: list[str]
 

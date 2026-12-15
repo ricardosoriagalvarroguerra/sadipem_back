@@ -3,16 +3,29 @@ from sqlalchemy import func, select, text
 from collections import defaultdict
 from models import DatosSadipem
 
-def get_datos(db: Session, region: str | None = None, sector: str | None = None) -> list[dict]:
-    """Rows as plain dicts (same keys as DatosSadipemSchema).
+# Columns the frontend actually reads from each row (/api/datos_resumen).
+RESUMEN_COLUMNS = (
+    "id", "tipo_ente", "ente", "RGF_clasificacion", "nombre_acreedor",
+    "fecha_contratacion", "garantia_soberana", "tiempo_prestamo", "valor_usd",
+)
+
+def get_datos(
+    db: Session,
+    region: str | None = None,
+    sector: str | None = None,
+    columns: tuple[str, ...] | None = None,
+) -> list[dict]:
+    """Rows as plain dicts: every column (same keys as DatosSadipemSchema), or
+    only ``columns``.
 
     Selecting the columns directly avoids building one ORM object per row,
     which dominated the time of this endpoint.
     """
     table = DatosSadipem.__table__
     year_col = func.substr(table.c.fecha_contratacion, 1, 4)
+    selected = [table.c[name] for name in columns] if columns else list(table.c)
     # Filtro por año de fecha_contratacion entre 2018 y 2024
-    query = select(*table.c).where(year_col >= "2018", year_col <= "2024")
+    query = select(*selected).where(year_col >= "2018", year_col <= "2024")
     if region:
         query = query.where(table.c["região"] == region)
     if sector:
@@ -20,6 +33,9 @@ def get_datos(db: Session, region: str | None = None, sector: str | None = None)
     result = db.execute(query)
     keys = list(result.keys())
     return [dict(zip(keys, row)) for row in result]
+
+def get_datos_resumen(db: Session) -> list[dict]:
+    return get_datos(db, columns=RESUMEN_COLUMNS)
 
 def _distinct_values(db: Session, column) -> list[str]:
     # Sorted so the lists (and the filters built from them) keep a stable order.
