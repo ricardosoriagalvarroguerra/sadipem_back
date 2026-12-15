@@ -5,13 +5,25 @@ from config import SQLALCHEMY_DATABASE_URL
 
 logger = logging.getLogger(__name__)
 
-engine = create_engine(SQLALCHEMY_DATABASE_URL)
+engine = create_engine(
+    SQLALCHEMY_DATABASE_URL,
+    # Checks each connection before using it, so a connection dropped by a
+    # Postgres restart or an idle timeout is replaced instead of failing a request.
+    pool_pre_ping=True,
+    pool_recycle=1800,
+    # Fail fast instead of hanging when the database is unreachable.
+    connect_args={"connect_timeout": 10},
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 
-def _ensure_indexes() -> None:
-    """Create the indexes that keep the most common filters fast."""
+def ensure_indexes() -> None:
+    """Create the indexes that keep the most common filters fast.
+
+    Called from the warm-up thread at startup (not at import time), so a slow
+    first-time index build never delays the server or the tests.
+    """
     index_statements = (
         'CREATE INDEX IF NOT EXISTS idx_datos_sadipem_regiao ON datos_sadipem ("região")',
         'CREATE INDEX IF NOT EXISTS idx_datos_sadipem_sector ON datos_sadipem (sector)',
@@ -23,8 +35,11 @@ def _ensure_indexes() -> None:
         with engine.begin() as connection:
             for statement in index_statements:
                 connection.execute(text(statement))
-    except Exception as exc:  # pragma: no cover - defensive: prevents startup failure
+    except Exception as exc:  # defensive: never take the app down for an index
         logger.warning("Could not ensure performance indexes exist: %s", exc)
 
 
-_ensure_indexes()
+def check_connection() -> None:
+    """Raise if the database cannot run a trivial query (used by /health)."""
+    with engine.connect() as connection:
+        connection.execute(text("SELECT 1"))

@@ -3,7 +3,7 @@ from sqlalchemy import func, select, text
 from collections import defaultdict
 from models import DatosSadipem
 
-def get_datos(db: Session, region: str = None, sector: str = None):
+def get_datos(db: Session, region: str | None = None, sector: str | None = None) -> list[dict]:
     """Rows as plain dicts (same keys as DatosSadipemSchema).
 
     Selecting the columns directly avoids building one ORM object per row,
@@ -21,11 +21,16 @@ def get_datos(db: Session, region: str = None, sector: str = None):
     keys = list(result.keys())
     return [dict(zip(keys, row)) for row in result]
 
-def get_regiones(db: Session):
-    return [r[0] for r in db.query(DatosSadipem.região).distinct().all() if r[0]]
+def _distinct_values(db: Session, column) -> list[str]:
+    # Sorted so the lists (and the filters built from them) keep a stable order.
+    rows = db.query(column).filter(column.isnot(None), column != "").distinct().order_by(column).all()
+    return [row[0] for row in rows]
 
-def get_sectores(db: Session):
-    return [s[0] for s in db.query(DatosSadipem.sector).distinct().all() if s[0]]
+def get_regiones(db: Session) -> list[str]:
+    return _distinct_values(db, DatosSadipem.região)
+
+def get_sectores(db: Session) -> list[str]:
+    return _distinct_values(db, DatosSadipem.sector)
 
 def get_stats(db: Session):
     sql = text(
@@ -148,7 +153,9 @@ def get_interno_externo_por_sector(db: Session, year: int):
     for sector, tipo_deuda, total in resultados:
         if tipo_deuda:
             tipo = 'interno' if tipo_deuda.lower().startswith('int') else 'externo'
-            data[sector][tipo] = total
+            # Add up: several tipo_deuda values can map to the same group, and
+            # assigning would keep only the last one.
+            data[sector][tipo] += total or 0
 
     return [
         {'sector': sector, 'interno': valores['interno'], 'externo': valores['externo']}

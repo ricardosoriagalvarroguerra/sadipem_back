@@ -36,9 +36,10 @@ from config import (
 
 logger = logging.getLogger(__name__)
 
-# Bump when the stored format changes, so entries written by an older version
-# (plain JSON text) are never served with a gzip header.
-KEY_PREFIX = "v2:"
+# Bump when the stored format or the content of a payload changes, so entries
+# written by an older version are not served (old ones expire on their own).
+# v3: interno/externo totals are summed per group; regiones/sectores sorted.
+KEY_PREFIX = "v3:"
 LOCAL_MAX_ENTRIES = 128
 # After a Redis error, skip Redis for this long instead of making every request
 # wait on a server that is down.
@@ -160,3 +161,16 @@ def cached_json_response(request: Request, key: str, build: Callable[[], Any]) -
     else:
         data = gzip.decompress(data)
     return Response(content=data, media_type="application/json", headers=headers)
+
+
+def clear() -> None:
+    """Drop every cached response (memory and Redis), e.g. after loading new data."""
+    with _local_guard:
+        _local.clear()
+    if _redis_available():
+        try:
+            keys = list(redis_client.scan_iter(match=KEY_PREFIX + "*", count=500))
+            if keys:
+                redis_client.delete(*keys)
+        except redis.RedisError as exc:
+            _redis_failed("clearing", KEY_PREFIX + "*", exc)

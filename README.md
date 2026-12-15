@@ -1,0 +1,67 @@
+# API Brasil SADIPEM
+
+Backend (FastAPI + PostgreSQL + Redis) del tablero de operaciones de crédito de
+SADIPEM. Lo consume el front en `https://sadipemfront-production.up.railway.app`
+y está desplegado en Railway en `https://sadipemback-production.up.railway.app`.
+
+## Endpoints
+
+Todos son `GET` y devuelven JSON.
+
+| Ruta | Qué devuelve |
+|---|---|
+| `/api/datos?region=&sector=` | Operaciones contratadas entre 2018 y 2024; filtros opcionales |
+| `/api/valores_ente` | Total por ente (garantía soberana, plazo > 14, 2019–2024) con sus 5 principales financiadores y sectores |
+| `/api/regiones` | Regiones disponibles, en orden alfabético |
+| `/api/sectores` | Sectores disponibles, en orden alfabético |
+| `/api/stats` | Totales en USD por región y por sector |
+| `/api/interno_externo_sector/{year}` | Deuda interna y externa por sector para un año (1900–2100) |
+| `/health` | Estado de la app y de la conexión a Postgres (lo usa Railway) |
+| `/docs` | Documentación interactiva |
+
+## Rendimiento y caché
+
+- Cada respuesta se serializa y comprime con gzip una sola vez, y se guarda en
+  memoria y en Redis durante `CACHE_TTL_SECONDS` (1 hora por defecto).
+- Al arrancar, un hilo en segundo plano crea los índices si faltan y prepara
+  las respuestas más usadas, que se recalculan antes de vencer.
+- Si Redis no está disponible, la caché sigue funcionando solo en memoria.
+- Los datos nuevos cargados en la base aparecen solos en, como mucho,
+  `CACHE_TTL_SECONDS`. Para verlos enseguida, borra la caché con las variables
+  del servicio (por ejemplo con `railway run`) y reinicia el servicio:
+
+  ```bash
+  python -c "import cache; cache.clear()"
+  ```
+
+## Desarrollo local
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
+cp .env.example .env   # y completa los datos de tu Postgres local
+uvicorn main:app --reload
+```
+
+Las variables disponibles están en [`.env.example`](.env.example).
+
+## Tests
+
+Los tests unitarios no necesitan servicios. Los de la API necesitan un Postgres
+cuya base tenga "test" en el nombre, porque crean y borran la tabla
+`datos_sadipem`:
+
+```bash
+TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/sadipem_test pytest
+```
+
+Para incluir Redis, agrega `TEST_REDISHOST` y `TEST_REDISPORT`. GitHub Actions
+corre todos los tests en cada pull request y en cada push a `main`
+(`.github/workflows/tests.yml`).
+
+## Despliegue
+
+Railway despliega cada push a `main`. Comando de arranque: `Procfile`.
+`railway.json` configura el healthcheck en `/health`: si un deploy nuevo no
+arranca o no llega a Postgres, Railway no lo activa y deja funcionando el
+anterior.
