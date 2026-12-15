@@ -33,6 +33,7 @@ def build_sectores(db: Session):
     return {"sectores": crud.get_sectores(db)}
 
 WARM_ENTRIES = (
+    ("datos_resumen", crud.get_datos_resumen),
     (datos_key(None, None), crud.get_datos),
     ("valores_ente", crud.get_valores_por_ente),
     ("regiones", build_regiones),
@@ -65,6 +66,11 @@ def read_datos(request: Request, region: FilterParam = None, sector: FilterParam
     region = region or None
     sector = sector or None
     return cached_json_response(request, datos_key(region, sector), lambda: crud.get_datos(db, region, sector))
+
+@router.get("/api/datos_resumen", response_model=None, responses={200: {"model": list[schemas.DatosResumenSchema]}})
+def read_datos_resumen(request: Request, db: Session = Depends(get_db)):
+    """Same rows as /api/datos (2018-2024), only the columns the frontend uses."""
+    return cached_json_response(request, "datos_resumen", lambda: crud.get_datos_resumen(db))
 
 @router.get("/api/regiones", response_model=None, responses={200: {"model": schemas.RegionResponse}})
 def read_regiones(request: Request, db: Session = Depends(get_db)):

@@ -50,6 +50,18 @@ def test_datos_only_2018_to_2024(client):
     assert set(response.json()[0]) == ROW_KEYS
 
 
+def test_datos_resumen_has_only_the_frontend_columns(client):
+    resumen = client.get("/api/datos_resumen").json()
+    assert ids(client.get("/api/datos_resumen")) == ["1", "2", "3", "5", "6", "8"]
+    assert list(resumen[0]) == [
+        "id", "tipo_ente", "ente", "RGF_clasificacion", "nombre_acreedor",
+        "fecha_contratacion", "garantia_soberana", "tiempo_prestamo", "valor_usd",
+    ]
+    completos = {row["id"]: row for row in client.get("/api/datos").json()}
+    for row in resumen:
+        assert row == {key: completos[row["id"]][key] for key in row}
+
+
 @pytest.mark.parametrize(
     ("query", "expected"),
     [
