@@ -1,0 +1,146 @@
+import time
+
+import pytest
+import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
+from sqlalchemy import text
+
+import cache
+from tests.conftest import FRONT_ORIGIN
+
+ROW_KEYS = {
+    "tipo_ente", "uf", "ente", "id", "tipo_registro", "tipo_deuda", "RGF_clasificacion",
+    "tipo_acreedor", "nombre_acreedor", "fecha_contratacion", "divisa_contratacion", "valor",
+    "descripcion", "estado", "garantia_soberana", "aprobacion_legislativa", "fecha_finalizacion",
+    "value_num", "tiempo_prestamo", "descripcion_en", "tc", "valor_usd", "sector", "região",
+}
+
+
+def ids(response):
+    return sorted(row["id"] for row in response.json())
+
+
+def test_root(client):
+    assert client.get("/").json() == {"message": "API Brasil SADIPEM"}
+
+
+def test_health(client):
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
+def test_health_reports_database_down(client, monkeypatch):
+    import routers
+
+    def fail():
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(routers, "check_connection", fail)
+    response = client.get("/health")
+    assert response.status_code == 503
+    assert response.json()["status"] == "error"
+
+
+def test_datos_only_2018_to_2024(client):
+    response = client.get("/api/datos")
+    assert response.status_code == 200
+    assert ids(response) == ["1", "2", "3", "5", "6", "8"]
+    assert set(response.json()[0]) == ROW_KEYS
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("region=Sudeste", ["1", "2"]),
+        ("sector=Infra", ["1", "3", "5", "6"]),
+        ("region=Nordeste&sector=Infra", ["3", "5"]),
+        ("region=", ["1", "2", "3", "5", "6", "8"]),
+        ("region=NoExiste", []),
+    ],
+)
+def test_datos_filters(client, query, expected):
+    assert ids(client.get(f"/api/datos?{query}")) == expected
+
+
+def test_responses_are_gzip_compressed_when_accepted(client):
+    compressed = client.get("/api/datos", headers={"Accept-Encoding": "gzip"})
+    assert compressed.headers["content-encoding"] == "gzip"
+    assert "Accept-Encoding" in compressed.headers["vary"]
+
+    plain = client.get("/api/datos", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers
+    assert plain.json() == compressed.json()
+
+
+def test_regiones_and_sectores_are_sorted_without_blanks(client):
+    assert client.get("/api/regiones").json() == {"regiones": ["Nordeste", "Norte", "Sudeste"]}
+    assert client.get("/api/sectores").json() == {"sectores": ["Educacao", "Infra", "Saude"]}
+
+
+def test_stats(client):
+    stats = client.get("/api/stats").json()
+    por_region = {r["region"]: r["total_usd"] for r in stats["total_por_region"]}
+    por_sector = {s["sector"]: s["total_usd"] for s in stats["total_por_sector"]}
+    assert por_region == {"Sudeste": 350, "Nordeste": 1119, "Norte": 560}
+    assert por_sector["Infra"] == 280
+    assert por_sector["Saude"] == 750
+    assert por_sector["Educacao"] == 999
+
+
+def test_valores_ente(client):
+    entes = {e["ente"]: e for e in client.get("/api/valores_ente").json()}
+    assert set(entes) == {"SP", "Recife"}
+    assert entes["SP"]["total_usd"] == 350
+    assert entes["SP"]["top_financiadores"] == [
+        {"nombre_acreedor": "BID", "total_usd": 250},
+        {"nombre_acreedor": "BNDES", "total_usd": 100},
+    ]
+    assert [s["sector"] for s in entes["SP"]["top_sectores"]] == ["Saude", "Infra"]
+
+
+def test_interno_externo_adds_every_external_type(client):
+    assert client.get("/api/interno_externo_sector/2020").json() == [
+        {"sector": "Infra", "interno": 100, "externo": 100}
+    ]
+    assert client.get("/api/interno_externo_sector/1999").json() == []
+
+
+def test_invalid_parameters_are_rejected(client):
+    assert client.get("/api/interno_externo_sector/99999").status_code == 422
+    assert client.get("/api/datos", params={"region": "x" * 201}).status_code == 422
+
+
+def test_cors_allows_only_the_frontend(client):
+    allowed = client.get("/api/regiones", headers={"Origin": FRONT_ORIGIN})
+    assert allowed.headers["access-control-allow-origin"] == FRONT_ORIGIN
+
+    other = client.get("/api/regiones", headers={"Origin": "https://example.com"})
+    assert "access-control-allow-origin" not in other.headers
+
+
+def test_responses_are_cached_until_cleared(client, test_engine):
+    assert "Sul" not in client.get("/api/regiones").json()["regiones"]
+    with test_engine.begin() as conn:
+        conn.execute(text("""INSERT INTO datos_sadipem (id, "região") VALUES ('tmp', 'Sul')"""))
+    try:
+        assert "Sul" not in client.get("/api/regiones").json()["regiones"]  # cached
+        cache.clear()
+        assert "Sul" in client.get("/api/regiones").json()["regiones"]
+    finally:
+        with test_engine.begin() as conn:
+            conn.execute(text("DELETE FROM datos_sadipem WHERE id = 'tmp'"))
+
+
+def test_redis_down_does_not_slow_requests(client, monkeypatch):
+    dead = redis.Redis(host="127.0.0.1", port=1, socket_connect_timeout=1, retry=Retry(NoBackoff(), 1))
+    monkeypatch.setattr(cache, "redis_client", dead)
+    monkeypatch.setattr(cache, "_redis_down_until", 0.0)
+
+    started = time.monotonic()
+    assert client.get("/api/sectores").status_code == 200
+    assert client.get("/api/stats").status_code == 200
+    assert time.monotonic() - started < 3
+    # After the first error Redis is skipped for a while.
+    assert cache._redis_down_until > time.monotonic()
