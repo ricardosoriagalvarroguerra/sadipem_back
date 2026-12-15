@@ -1,8 +1,8 @@
-"""Builds the most requested responses in the background.
+"""Background startup work: indexes, then the most requested responses.
 
-At startup this fills the cache so the first visitor does not pay for the
-queries, and afterwards it rebuilds those entries shortly before they expire,
-so they never go cold.
+At startup this creates the indexes if missing, then fills the cache so the
+first visitor does not pay for the queries. Afterwards it rebuilds those
+entries shortly before they expire, so they never go cold.
 """
 import logging
 import threading
@@ -10,7 +10,7 @@ import time
 
 from cache import get_or_build
 from config import CACHE_TTL_SECONDS
-from database import SessionLocal
+from database import SessionLocal, ensure_indexes
 from routers import WARM_ENTRIES
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ def warm(force: bool) -> None:
 
 
 def _run() -> None:
+    ensure_indexes()
     # First pass reuses entries still valid in Redis (e.g. after a redeploy);
     # later passes rebuild them so they do not expire.
     force = False

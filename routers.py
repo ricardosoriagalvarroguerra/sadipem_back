@@ -1,8 +1,15 @@
-from fastapi import APIRouter, Depends, Request
+import logging
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
-from database import SessionLocal
+
 from cache import cached_json_response
+from database import SessionLocal, check_connection
 import crud, schemas
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -33,6 +40,20 @@ WARM_ENTRIES = (
     ("stats", crud.get_stats),
 )
 
+# Every distinct filter value becomes a cache entry: bound their length.
+FilterParam = Annotated[str | None, Query(max_length=200)]
+
+
+@router.get("/health", include_in_schema=False)
+def health():
+    """Used by the Railway healthcheck: the app is up and can reach Postgres."""
+    try:
+        check_connection()
+    except Exception as exc:
+        logger.warning("Health check failed: %s", exc)
+        return JSONResponse({"status": "error", "database": "unavailable"}, status_code=503)
+    return {"status": "ok"}
+
 
 # The endpoints return the cached, already-serialized JSON directly, so the
 # models are only declared for the OpenAPI docs (``responses``): with
@@ -40,7 +61,7 @@ WARM_ENTRIES = (
 # a cache hit.
 
 @router.get("/api/datos", response_model=None, responses={200: {"model": list[schemas.DatosSadipemSchema]}})
-def read_datos(request: Request, region: str | None = None, sector: str | None = None, db: Session = Depends(get_db)):
+def read_datos(request: Request, region: FilterParam = None, sector: FilterParam = None, db: Session = Depends(get_db)):
     region = region or None
     sector = sector or None
     return cached_json_response(request, datos_key(region, sector), lambda: crud.get_datos(db, region, sector))
@@ -63,7 +84,7 @@ def read_valores_ente(request: Request, db: Session = Depends(get_db)):
 
 
 @router.get("/api/interno_externo_sector/{year}", response_model=None, responses={200: {"model": list[schemas.InternoExternoSectorSchema]}})
-def read_interno_externo_sector(request: Request, year: int, db: Session = Depends(get_db)):
+def read_interno_externo_sector(request: Request, year: Annotated[int, Path(ge=1900, le=2100)], db: Session = Depends(get_db)):
     return cached_json_response(
         request, f"interno_externo_sector:{year}", lambda: crud.get_interno_externo_por_sector(db, year)
     )

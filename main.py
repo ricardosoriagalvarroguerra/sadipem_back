@@ -1,12 +1,14 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+from config import CORS_ORIGINS, LOG_LEVEL
 from routers import router
 import warmup
 
-# Only allow requests from the production frontend hosted on Railway
-origins = ["https://sadipemfront-production.up.railway.app"]
+logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
 @asynccontextmanager
@@ -17,15 +19,17 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(title="API Brasil SADIPEM", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    # Only the production frontend by default (CORS_ORIGINS to change it).
+    allow_origins=CORS_ORIGINS,
     # Credentials such as cookies or Authorization headers are permitted
     # because the allowed origins list does not contain a wildcard.
     allow_credentials=True,
-    allow_methods=["*"],
+    # The API is read-only.
+    allow_methods=["GET"],
     allow_headers=["*"],
 )
 
