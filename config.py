@@ -8,6 +8,14 @@ load_dotenv()
 # Primero intenta leer DATABASE_URL (Railway la inyecta en producción)
 DATABASE_URL = os.getenv("DATABASE_URL")
 if DATABASE_URL:
+    # Railway inyecta "postgresql://..." (o el antiguo "postgres://...") sin driver.
+    # Desde SQLAlchemy 2.1 ese esquema usa psycopg (v3) por defecto, pero aquí se
+    # instala psycopg2-binary: sin forzar el driver la app se cae al arrancar con
+    # "ModuleNotFoundError: No module named 'psycopg'".
+    for prefix in ("postgres://", "postgresql://"):
+        if DATABASE_URL.startswith(prefix):
+            DATABASE_URL = "postgresql+psycopg2://" + DATABASE_URL[len(prefix):]
+            break
     SQLALCHEMY_DATABASE_URL = DATABASE_URL
 else:
     # Fallback a tu configuración local si no existe DATABASE_URL
