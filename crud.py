@@ -1,21 +1,25 @@
 from sqlalchemy.orm import Session
-from sqlalchemy import func, text
+from sqlalchemy import func, select, text
 from collections import defaultdict
 from models import DatosSadipem
 
 def get_datos(db: Session, region: str = None, sector: str = None):
-    year_col = func.substr(DatosSadipem.fecha_contratacion, 1, 4)
-    query = db.query(DatosSadipem)
+    """Rows as plain dicts (same keys as DatosSadipemSchema).
+
+    Selecting the columns directly avoids building one ORM object per row,
+    which dominated the time of this endpoint.
+    """
+    table = DatosSadipem.__table__
+    year_col = func.substr(table.c.fecha_contratacion, 1, 4)
     # Filtro por año de fecha_contratacion entre 2018 y 2024
-    query = query.filter(
-        year_col >= "2018",
-        year_col <= "2024"
-    )
+    query = select(*table.c).where(year_col >= "2018", year_col <= "2024")
     if region:
-        query = query.filter(DatosSadipem.região == region)
+        query = query.where(table.c["região"] == region)
     if sector:
-        query = query.filter(DatosSadipem.sector == sector)
-    return query.all()
+        query = query.where(table.c.sector == sector)
+    result = db.execute(query)
+    keys = list(result.keys())
+    return [dict(zip(keys, row)) for row in result]
 
 def get_regiones(db: Session):
     return [r[0] for r in db.query(DatosSadipem.região).distinct().all() if r[0]]
