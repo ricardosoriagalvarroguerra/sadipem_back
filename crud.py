@@ -9,23 +9,37 @@ RESUMEN_COLUMNS = (
     "fecha_contratacion", "garantia_soberana", "tiempo_prestamo", "valor_usd",
 )
 
+# Columns of the data explorer (/api/explorar), every year. "descripcion" is
+# served apart (/api/explorar/descripciones): the long texts would almost
+# triple the payload, and the explorer can load them after the table.
+EXPLORAR_COLUMNS = (
+    "id", "fecha_contratacion", "tipo_ente", "uf", "ente", "região", "sector",
+    "RGF_clasificacion", "tipo_deuda", "tipo_acreedor", "nombre_acreedor",
+    "garantia_soberana", "tiempo_prestamo", "valor_usd", "divisa_contratacion",
+    "valor", "estado", "fecha_finalizacion",
+)
+
 def get_datos(
     db: Session,
     region: str | None = None,
     sector: str | None = None,
     columns: tuple[str, ...] | None = None,
+    years: tuple[str, str] | None = ("2018", "2024"),
 ) -> list[dict]:
     """Rows as plain dicts: every column (same keys as DatosSadipemSchema), or
-    only ``columns``.
+    only ``columns``; contracted between ``years`` (inclusive), or any year
+    when ``years`` is None.
 
     Selecting the columns directly avoids building one ORM object per row,
     which dominated the time of this endpoint.
     """
     table = DatosSadipem.__table__
-    year_col = func.substr(table.c.fecha_contratacion, 1, 4)
     selected = [table.c[name] for name in columns] if columns else list(table.c)
-    # Filtro por año de fecha_contratacion entre 2018 y 2024
-    query = select(*selected).where(year_col >= "2018", year_col <= "2024")
+    query = select(*selected)
+    if years:
+        # Filtro por año de fecha_contratacion (por defecto 2018-2024)
+        year_col = func.substr(table.c.fecha_contratacion, 1, 4)
+        query = query.where(year_col >= years[0], year_col <= years[1])
     if region:
         query = query.where(table.c["região"] == region)
     if sector:
@@ -36,6 +50,17 @@ def get_datos(
 
 def get_datos_resumen(db: Session) -> list[dict]:
     return get_datos(db, columns=RESUMEN_COLUMNS)
+
+def get_explorar(db: Session) -> list[dict]:
+    return get_datos(db, columns=EXPLORAR_COLUMNS, years=None)
+
+def get_descripciones(db: Session) -> dict[str, str]:
+    """``{id: descripcion}`` for every operation that has one, any year."""
+    table = DatosSadipem.__table__
+    query = select(table.c.id, table.c.descripcion).where(
+        table.c.descripcion.isnot(None), table.c.descripcion != ""
+    )
+    return dict(db.execute(query).all())
 
 def _distinct_values(db: Session, column) -> list[str]:
     # Sorted so the lists (and the filters built from them) keep a stable order.

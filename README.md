@@ -12,6 +12,8 @@ Todos son `GET` y devuelven JSON.
 |---|---|
 | `/api/datos?region=&sector=` | Operaciones contratadas entre 2018 y 2024; filtros opcionales |
 | `/api/datos_resumen` | Las mismas operaciones, solo con las 9 columnas que usa el front (mucho más liviano) |
+| `/api/explorar` | Todas las operaciones, de cualquier año, con las 18 columnas del explorador de datos |
+| `/api/explorar/descripciones` | `{id: descripcion}` de esas operaciones; va aparte porque los textos casi triplican el peso |
 | `/api/valores_ente` | Total por ente (garantía soberana, plazo > 14, 2019–2024) con sus 5 principales financiadores y sectores |
 | `/api/regiones` | Regiones disponibles, en orden alfabético |
 | `/api/sectores` | Sectores disponibles, en orden alfabético |

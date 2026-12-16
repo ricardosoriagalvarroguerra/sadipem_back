@@ -40,6 +40,26 @@ class DatosResumenSchema(BaseModel):
     tiempo_prestamo: Optional[float]
     valor_usd: Optional[float]
 
+class ExplorarSchema(BaseModel):
+    id: str
+    fecha_contratacion: Optional[str]
+    tipo_ente: Optional[str]
+    uf: Optional[str]
+    ente: Optional[str]
+    região: Optional[str]
+    sector: Optional[str]
+    RGF_clasificacion: Optional[str]
+    tipo_deuda: Optional[str]
+    tipo_acreedor: Optional[str]
+    nombre_acreedor: Optional[str]
+    garantia_soberana: Optional[str]
+    tiempo_prestamo: Optional[float]
+    valor_usd: Optional[float]
+    divisa_contratacion: Optional[str]
+    valor: Optional[str]
+    estado: Optional[str]
+    fecha_finalizacion: Optional[str]
+
 class RegionResponse(BaseModel):
     regiones: list[str]
 
