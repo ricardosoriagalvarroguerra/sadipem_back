@@ -62,6 +62,32 @@ def test_datos_resumen_has_only_the_frontend_columns(client):
         assert row == {key: completos[row["id"]][key] for key in row}
 
 
+def test_explorar_has_every_year_and_the_explorer_columns(client):
+    filas = client.get("/api/explorar").json()
+    assert sorted(row["id"] for row in filas) == ["1", "2", "3", "4", "5", "6", "7", "8"]
+    assert list(filas[0]) == [
+        "id", "fecha_contratacion", "tipo_ente", "uf", "ente", "região", "sector",
+        "RGF_clasificacion", "tipo_deuda", "tipo_acreedor", "nombre_acreedor",
+        "garantia_soberana", "tiempo_prestamo", "valor_usd", "divisa_contratacion",
+        "valor", "estado", "fecha_finalizacion",
+    ]
+    por_id = {row["id"]: row for row in filas}
+    assert por_id["4"]["fecha_contratacion"] == "2017-01-01"
+    assert por_id["5"]["tipo_deuda"] == "Externa com garantia"
+    assert por_id["8"]["região"] is None
+
+
+def test_explorar_descripciones_only_non_empty(client, test_engine):
+    with test_engine.begin() as conn:
+        conn.execute(text("UPDATE datos_sadipem SET descripcion = 'Obras ' || id WHERE id IN ('1', '4')"))
+        conn.execute(text("UPDATE datos_sadipem SET descripcion = '' WHERE id = '2'"))
+    try:
+        assert client.get("/api/explorar/descripciones").json() == {"1": "Obras 1", "4": "Obras 4"}
+    finally:
+        with test_engine.begin() as conn:
+            conn.execute(text("UPDATE datos_sadipem SET descripcion = NULL"))
+
+
 @pytest.mark.parametrize(
     ("query", "expected"),
     [

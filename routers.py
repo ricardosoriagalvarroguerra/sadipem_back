@@ -34,6 +34,8 @@ def build_sectores(db: Session):
 
 WARM_ENTRIES = (
     ("datos_resumen", crud.get_datos_resumen),
+    ("explorar", crud.get_explorar),
+    ("explorar_descripciones", crud.get_descripciones),
     (datos_key(None, None), crud.get_datos),
     ("valores_ente", crud.get_valores_por_ente),
     ("regiones", build_regiones),
@@ -71,6 +73,16 @@ def read_datos(request: Request, region: FilterParam = None, sector: FilterParam
 def read_datos_resumen(request: Request, db: Session = Depends(get_db)):
     """Same rows as /api/datos (2018-2024), only the columns the frontend uses."""
     return cached_json_response(request, "datos_resumen", lambda: crud.get_datos_resumen(db))
+
+@router.get("/api/explorar", response_model=None, responses={200: {"model": list[schemas.ExplorarSchema]}})
+def read_explorar(request: Request, db: Session = Depends(get_db)):
+    """Every operation, any year, with the columns of the data explorer."""
+    return cached_json_response(request, "explorar", lambda: crud.get_explorar(db))
+
+@router.get("/api/explorar/descripciones", response_model=None, responses={200: {"model": dict[str, str]}})
+def read_explorar_descripciones(request: Request, db: Session = Depends(get_db)):
+    """``{id: descripcion}`` for the operations of /api/explorar that have one."""
+    return cached_json_response(request, "explorar_descripciones", lambda: crud.get_descripciones(db))
 
 @router.get("/api/regiones", response_model=None, responses={200: {"model": schemas.RegionResponse}})
 def read_regiones(request: Request, db: Session = Depends(get_db)):
