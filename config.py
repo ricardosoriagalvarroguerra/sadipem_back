@@ -55,6 +55,9 @@ REDIS_USER = os.getenv("REDISUSER")
 CACHE_TTL_SECONDS = _int_env("CACHE_TTL_SECONDS", 3600)
 # Cuánto puede reutilizar el navegador una respuesta sin volver a pedirla.
 BROWSER_CACHE_SECONDS = _int_env("BROWSER_CACHE_SECONDS", 300)
+# Después de eso, cuánto tiempo puede seguir mostrándola al instante mientras la
+# revalida en segundo plano (normalmente un 304 sin cuerpo).
+BROWSER_STALE_SECONDS = _int_env("BROWSER_STALE_SECONDS", 86400)
 
 # Orígenes que pueden llamar a la API desde el navegador, separados por comas.
 CORS_ORIGINS = [

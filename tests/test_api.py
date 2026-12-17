@@ -112,6 +112,44 @@ def test_responses_are_gzip_compressed_when_accepted(client):
     assert plain.json() == compressed.json()
 
 
+def test_brotli_is_preferred_when_accepted(client):
+    br = client.get("/api/datos", headers={"Accept-Encoding": "gzip, deflate, br"})
+    assert br.headers["content-encoding"] == "br"
+    gz = client.get("/api/datos", headers={"Accept-Encoding": "gzip, br;q=0"})
+    assert gz.headers["content-encoding"] == "gzip"
+    assert br.json() == gz.json()
+
+
+def test_etag_gives_304_when_unchanged(client):
+    first = client.get("/api/explorar")
+    etag = first.headers["etag"]
+    assert etag.startswith('W/"')
+    assert "stale-while-revalidate=" in first.headers["cache-control"]
+
+    again = client.get("/api/explorar", headers={"If-None-Match": etag})
+    assert again.status_code == 304
+    assert again.content == b""
+    assert again.headers["etag"] == etag
+
+    other = client.get("/api/explorar", headers={"If-None-Match": 'W/"otra-version"'})
+    assert other.status_code == 200
+    assert other.json() == first.json()
+
+
+def test_etag_changes_when_the_data_changes(client, test_engine):
+    before = client.get("/api/regiones").headers["etag"]
+    with test_engine.begin() as conn:
+        conn.execute(text("""INSERT INTO datos_sadipem (id, "região") VALUES ('tmp2', 'Sul')"""))
+    try:
+        cache.clear()
+        after = client.get("/api/regiones", headers={"If-None-Match": before})
+        assert after.status_code == 200
+        assert after.headers["etag"] != before
+    finally:
+        with test_engine.begin() as conn:
+            conn.execute(text("DELETE FROM datos_sadipem WHERE id = 'tmp2'"))
+
+
 def test_regiones_and_sectores_are_sorted_without_blanks(client):
     assert client.get("/api/regiones").json() == {"regiones": ["Nordeste", "Norte", "Sudeste"]}
     assert client.get("/api/sectores").json() == {"sectores": ["Educacao", "Infra", "Saude"]}

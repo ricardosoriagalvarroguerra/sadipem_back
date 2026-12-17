@@ -1,23 +1,29 @@
-"""Response cache: JSON is serialized and gzip-compressed once, then served as-is.
+"""Response cache: each JSON payload is serialized and compressed once, then
+served as-is.
 
 Each payload is kept in two places:
   * in process memory, so a hit costs no network round trip, and
   * in Redis (when available), so it survives restarts and is shared between
     replicas.
 
-Responses are sent already compressed to clients that accept gzip (every
-browser does), so the large /api/datos payload is not re-validated,
-re-serialized or re-compressed on every request.
+It is stored compressed with brotli (sent to the browsers that accept it, all of
+them over HTTPS) and gzip (for the rest), together with an ETag: a browser that
+already has the current version gets a 304 without a body. So the large
+payloads are never re-validated, re-serialized or re-compressed per request.
 """
 import gzip
+import hashlib
 import logging
+import struct
 import threading
 import time
 import zlib
 from collections import OrderedDict
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable
 
+import brotli
 import orjson
 import redis
 from redis.backoff import NoBackoff
@@ -27,6 +33,7 @@ from fastapi.responses import Response
 
 from config import (
     BROWSER_CACHE_SECONDS,
+    BROWSER_STALE_SECONDS,
     CACHE_TTL_SECONDS,
     REDIS_HOST,
     REDIS_PASSWORD,
@@ -38,12 +45,17 @@ logger = logging.getLogger(__name__)
 
 # Bump when the stored format or the content of a payload changes, so entries
 # written by an older version are not served (old ones expire on their own).
-# v3: interno/externo totals are summed per group; regiones/sectores sorted.
-KEY_PREFIX = "v3:"
+# v4: entries hold brotli + gzip + ETag (see _pack).
+KEY_PREFIX = "v4:"
 LOCAL_MAX_ENTRIES = 128
 # After a Redis error, skip Redis for this long instead of making every request
 # wait on a server that is down.
 REDIS_COOLDOWN_SECONDS = 30
+# ~20% smaller than gzip for these payloads at about 1s per 30 MB of JSON.
+# Quality 11 saves ~10% more but is ~50x slower to compress.
+BROTLI_QUALITY = 9
+_MAGIC = b"SDP1"
+_HEADER = struct.Struct(">HI")  # ETag length, gzip length
 
 try:
     redis_client = redis.Redis(
@@ -63,7 +75,37 @@ except redis.RedisError as exc:
     logger.warning("Redis connection failed: %s", exc)
     redis_client = None
 
-_local: "OrderedDict[str, tuple[float, bytes]]" = OrderedDict()
+
+@dataclass(frozen=True)
+class Entry:
+    etag: str  # hash of the JSON, the same for every encoding
+    gzip: bytes
+    brotli: bytes
+
+
+def _pack(entry: Entry) -> bytes:
+    etag = entry.etag.encode()
+    return _MAGIC + _HEADER.pack(len(etag), len(entry.gzip)) + etag + entry.gzip + entry.brotli
+
+
+def _unpack(blob: bytes) -> Entry | None:
+    """Inverse of _pack; None for anything that is not a valid entry."""
+    if not blob.startswith(_MAGIC):
+        return None
+    try:
+        etag_len, gzip_len = _HEADER.unpack_from(blob, len(_MAGIC))
+        start = len(_MAGIC) + _HEADER.size
+        etag = blob[start:start + etag_len].decode("ascii")
+        gzip_data = blob[start + etag_len:start + etag_len + gzip_len]
+        brotli_data = blob[start + etag_len + gzip_len:]
+    except (struct.error, UnicodeDecodeError):
+        return None
+    if len(etag) != etag_len or len(gzip_data) != gzip_len or not brotli_data:
+        return None
+    return Entry(etag, gzip_data, brotli_data)
+
+
+_local: "OrderedDict[str, tuple[float, Entry]]" = OrderedDict()
 _local_guard = threading.Lock()
 # Striped locks: concurrent requests for the same cold key wait for the first
 # one instead of all running the same heavy query.
@@ -81,7 +123,7 @@ def _redis_failed(action: str, key: str, exc: Exception) -> None:
     logger.warning("Redis error %s %s (skipping Redis for %ss): %s", action, key, REDIS_COOLDOWN_SECONDS, exc)
 
 
-def _local_get(key: str) -> bytes | None:
+def _local_get(key: str) -> Entry | None:
     with _local_guard:
         hit = _local.get(key)
         if hit is None:
@@ -93,35 +135,36 @@ def _local_get(key: str) -> bytes | None:
         return hit[1]
 
 
-def _local_set(key: str, data: bytes) -> None:
+def _local_set(key: str, entry: Entry) -> None:
     with _local_guard:
-        _local[key] = (time.monotonic() + CACHE_TTL_SECONDS, data)
+        _local[key] = (time.monotonic() + CACHE_TTL_SECONDS, entry)
         _local.move_to_end(key)
         while len(_local) > LOCAL_MAX_ENTRIES:
             _local.popitem(last=False)
 
 
-def _get(key: str) -> bytes | None:
-    data = _local_get(key)
-    if data is not None:
-        return data
+def _get(key: str) -> Entry | None:
+    entry = _local_get(key)
+    if entry is not None:
+        return entry
     if _redis_available():
         try:
-            data = redis_client.get(KEY_PREFIX + key)
+            blob = redis_client.get(KEY_PREFIX + key)
         except redis.RedisError as exc:
             _redis_failed("getting", key, exc)
-            data = None
-        if data is not None:
-            _local_set(key, data)
-            return data
+            blob = None
+        entry = _unpack(blob) if blob is not None else None
+        if entry is not None:
+            _local_set(key, entry)
+            return entry
     return None
 
 
-def _set(key: str, data: bytes) -> None:
-    _local_set(key, data)
+def _set(key: str, entry: Entry) -> None:
+    _local_set(key, entry)
     if _redis_available():
         try:
-            redis_client.set(KEY_PREFIX + key, data, ex=CACHE_TTL_SECONDS)
+            redis_client.set(KEY_PREFIX + key, _pack(entry), ex=CACHE_TTL_SECONDS)
         except redis.RedisError as exc:
             _redis_failed("setting", key, exc)
 
@@ -133,34 +176,84 @@ def _json_default(value: Any) -> Any:
     raise TypeError(f"Type is not JSON serializable: {type(value).__name__}")
 
 
-def get_or_build(key: str, build: Callable[[], Any], force: bool = False) -> bytes:
-    """Return the gzip-compressed JSON for ``key``, building it on a miss."""
+def _build_entry(payload: Any) -> Entry:
+    raw = orjson.dumps(payload, default=_json_default)
+    return Entry(
+        etag=hashlib.blake2b(raw, digest_size=16).hexdigest(),
+        gzip=gzip.compress(raw, compresslevel=6),
+        brotli=brotli.compress(raw, quality=BROTLI_QUALITY),
+    )
+
+
+def get_or_build(key: str, build: Callable[[], Any], force: bool = False) -> Entry:
+    """Return the cached entry for ``key``, building it on a miss."""
     if not force:
-        data = _get(key)
-        if data is not None:
-            return data
+        entry = _get(key)
+        if entry is not None:
+            return entry
     with _build_locks[zlib.crc32(key.encode()) % len(_build_locks)]:
         if not force:
             # Another request may have built it while this one was waiting.
-            data = _get(key)
-            if data is not None:
-                return data
-        data = gzip.compress(orjson.dumps(build(), default=_json_default), compresslevel=6)
-        _set(key, data)
-        return data
+            entry = _get(key)
+            if entry is not None:
+                return entry
+        entry = _build_entry(build())
+        _set(key, entry)
+        return entry
+
+
+def _accepted_encodings(header: str) -> set[str]:
+    """Content codings of an Accept-Encoding header, without those with q=0."""
+    accepted = set()
+    for part in header.lower().split(","):
+        name, _, params = part.partition(";")
+        quality = 1.0
+        for param in params.split(";"):
+            param_name, _, value = param.partition("=")
+            if param_name.strip() == "q":
+                try:
+                    quality = float(value)
+                except ValueError:
+                    quality = 0.0
+        if name.strip() and quality > 0:
+            accepted.add(name.strip())
+    return accepted
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    tags = [tag.strip() for tag in if_none_match.split(",")]
+    return "*" in tags or any(tag.removeprefix("W/") == f'"{etag}"' for tag in tags)
 
 
 def cached_json_response(request: Request, key: str, build: Callable[[], Any]) -> Response:
-    data = get_or_build(key, build)
+    entry = get_or_build(key, build)
     headers = {
         "Vary": "Accept-Encoding",
-        "Cache-Control": f"public, max-age={BROWSER_CACHE_SECONDS}",
+        # The browser reuses the response for BROWSER_CACHE_SECONDS; after
+        # that it may still show it at once while it revalidates in the
+        # background, which usually costs a 304 without a body.
+        "Cache-Control": (
+            f"public, max-age={BROWSER_CACHE_SECONDS}, "
+            f"stale-while-revalidate={BROWSER_STALE_SECONDS}"
+        ),
+        # Weak: the same JSON is sent with different content codings.
+        "ETag": f'W/"{entry.etag}"',
     }
-    if "gzip" in request.headers.get("accept-encoding", "").lower():
+    if _etag_matches(request.headers.get("if-none-match"), entry.etag):
+        return Response(status_code=304, headers=headers)
+
+    accepted = _accepted_encodings(request.headers.get("accept-encoding", ""))
+    if "br" in accepted:
+        headers["Content-Encoding"] = "br"
+        body = entry.brotli
+    elif "gzip" in accepted:
         headers["Content-Encoding"] = "gzip"
+        body = entry.gzip
     else:
-        data = gzip.decompress(data)
-    return Response(content=data, media_type="application/json", headers=headers)
+        body = gzip.decompress(entry.gzip)
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 def clear() -> None:
