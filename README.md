@@ -75,4 +75,7 @@ corre todos los tests en cada pull request y en cada push a `main`
 Railway despliega cada push a `main`. Comando de arranque: `Procfile`.
 `railway.json` configura el healthcheck en `/health`: si un deploy nuevo no
 arranca o no llega a Postgres, Railway no lo activa y deja funcionando el
-anterior.
+anterior. También desactiva el modo Serverless (`sleepApplication: false`) para
+que Railway no duerma el servicio; además, el back hace una consulta mínima a
+Postgres cada 4 minutos, así nunca parece inactivo. `/health` informa cuándo
+arrancó el proceso (`started_at`), lo que permite detectar reinicios.

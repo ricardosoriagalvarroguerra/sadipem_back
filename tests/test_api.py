@@ -28,7 +28,11 @@ def test_root(client):
 def test_health(client):
     response = client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    body = response.json()
+    assert body["status"] == "ok"
+    assert set(body) == {"status", "started_at", "uptime_seconds", "commit"}
+    assert body["started_at"].endswith("+00:00")
+    assert body["uptime_seconds"] >= 0
 
 
 def test_health_reports_database_down(client, monkeypatch):
@@ -41,6 +45,19 @@ def test_health_reports_database_down(client, monkeypatch):
     response = client.get("/health")
     assert response.status_code == 503
     assert response.json()["status"] == "error"
+    assert "started_at" in response.json()
+
+
+def test_keep_alive_ping(test_engine, monkeypatch):
+    import warmup
+
+    assert warmup.ping_database() is True
+
+    def fail():
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(warmup, "check_connection", fail)
+    assert warmup.ping_database() is False
 
 
 def test_datos_only_2018_to_2024(client):

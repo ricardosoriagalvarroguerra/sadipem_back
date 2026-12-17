@@ -5,6 +5,11 @@ first visitor does not pay for the queries. Afterwards it rebuilds those
 entries shortly before they expire, so they never go cold. If something fails
 (e.g. Postgres not reachable yet), it tries again after RETRY_SECONDS instead
 of waiting for the next refresh.
+
+A second thread pings Postgres every KEEPALIVE_SECONDS. Railway puts a service
+to sleep after 10 minutes without outbound traffic when its Serverless mode is
+on; railway.json turns that off, and the ping keeps the service from ever
+looking idle (and keeps the connection pool warm) even if it is turned on again.
 """
 import logging
 import threading
@@ -12,13 +17,14 @@ import time
 
 from cache import get_or_build
 from config import CACHE_TTL_SECONDS
-from database import SessionLocal, ensure_indexes
+from database import SessionLocal, check_connection, ensure_indexes
 from routers import WARM_ENTRIES
 
 logger = logging.getLogger(__name__)
 
 REFRESH_SECONDS = max(30, int(CACHE_TTL_SECONDS * 0.8))
 RETRY_SECONDS = 60
+KEEPALIVE_SECONDS = 240
 
 
 def warm(force: bool) -> int:
@@ -52,5 +58,21 @@ def _run() -> None:
         time.sleep(REFRESH_SECONDS)
 
 
+def ping_database() -> bool:
+    try:
+        check_connection()
+    except Exception as exc:
+        logger.warning("Keep-alive ping to Postgres failed: %s", exc)
+        return False
+    return True
+
+
+def _keep_alive() -> None:
+    while True:
+        time.sleep(KEEPALIVE_SECONDS)
+        ping_database()
+
+
 def start() -> None:
     threading.Thread(target=_run, name="cache-warmup", daemon=True).start()
+    threading.Thread(target=_keep_alive, name="keep-alive", daemon=True).start()
