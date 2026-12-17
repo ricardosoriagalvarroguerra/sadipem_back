@@ -209,6 +209,21 @@ def test_responses_are_cached_until_cleared(client, test_engine):
             conn.execute(text("DELETE FROM datos_sadipem WHERE id = 'tmp'"))
 
 
+def test_cached_data_survives_a_database_outage(client, monkeypatch):
+    import crud
+
+    expected = client.get("/api/explorar").json()
+    monkeypatch.setattr(cache, "CACHE_TTL_SECONDS", 0)  # entries are now stale
+
+    def database_down(db):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(crud, "get_explorar", database_down)
+    response = client.get("/api/explorar")
+    assert response.status_code == 200
+    assert response.json() == expected
+
+
 def test_redis_down_does_not_slow_requests(client, monkeypatch):
     dead = redis.Redis(host="127.0.0.1", port=1, socket_connect_timeout=1, retry=Retry(NoBackoff(), 1))
     monkeypatch.setattr(cache, "redis_client", dead)

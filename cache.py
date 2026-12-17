@@ -10,6 +10,11 @@ It is stored compressed with brotli (sent to the browsers that accept it, all of
 them over HTTPS) and gzip (for the rest), together with an ETag: a browser that
 already has the current version gets a 304 without a body. So the large
 payloads are never re-validated, re-serialized or re-compressed per request.
+
+An entry is fresh for CACHE_TTL_SECONDS. After that it is rebuilt on the next
+request, but it is kept for STALE_GRACE_SECONDS more: if the rebuild fails
+(e.g. Postgres briefly unavailable), the stale entry is served instead of an
+error.
 """
 import gzip
 import hashlib
@@ -45,9 +50,11 @@ logger = logging.getLogger(__name__)
 
 # Bump when the stored format or the content of a payload changes, so entries
 # written by an older version are not served (old ones expire on their own).
-# v4: entries hold brotli + gzip + ETag (see _pack).
+# v4: entries hold brotli + gzip + ETag + build time (see _pack).
 KEY_PREFIX = "v4:"
 LOCAL_MAX_ENTRIES = 128
+# How long an expired entry is kept to be served if it cannot be rebuilt.
+STALE_GRACE_SECONDS = 86400
 # After a Redis error, skip Redis for this long instead of making every request
 # wait on a server that is down.
 REDIS_COOLDOWN_SECONDS = 30
@@ -55,7 +62,7 @@ REDIS_COOLDOWN_SECONDS = 30
 # Quality 11 saves ~10% more but is ~50x slower to compress.
 BROTLI_QUALITY = 9
 _MAGIC = b"SDP1"
-_HEADER = struct.Struct(">HI")  # ETag length, gzip length
+_HEADER = struct.Struct(">dHI")  # build time, ETag length, gzip length
 
 try:
     redis_client = redis.Redis(
@@ -81,11 +88,16 @@ class Entry:
     etag: str  # hash of the JSON, the same for every encoding
     gzip: bytes
     brotli: bytes
+    built_at: float  # time.time() when built (wall clock: shared via Redis)
+
+    def is_fresh(self) -> bool:
+        return time.time() - self.built_at < CACHE_TTL_SECONDS
 
 
 def _pack(entry: Entry) -> bytes:
     etag = entry.etag.encode()
-    return _MAGIC + _HEADER.pack(len(etag), len(entry.gzip)) + etag + entry.gzip + entry.brotli
+    header = _HEADER.pack(entry.built_at, len(etag), len(entry.gzip))
+    return _MAGIC + header + etag + entry.gzip + entry.brotli
 
 
 def _unpack(blob: bytes) -> Entry | None:
@@ -93,7 +105,7 @@ def _unpack(blob: bytes) -> Entry | None:
     if not blob.startswith(_MAGIC):
         return None
     try:
-        etag_len, gzip_len = _HEADER.unpack_from(blob, len(_MAGIC))
+        built_at, etag_len, gzip_len = _HEADER.unpack_from(blob, len(_MAGIC))
         start = len(_MAGIC) + _HEADER.size
         etag = blob[start:start + etag_len].decode("ascii")
         gzip_data = blob[start + etag_len:start + etag_len + gzip_len]
@@ -102,10 +114,11 @@ def _unpack(blob: bytes) -> Entry | None:
         return None
     if len(etag) != etag_len or len(gzip_data) != gzip_len or not brotli_data:
         return None
-    return Entry(etag, gzip_data, brotli_data)
+    return Entry(etag, gzip_data, brotli_data, built_at)
 
 
-_local: "OrderedDict[str, tuple[float, Entry]]" = OrderedDict()
+# Least recently used entries are dropped first; freshness is per entry.
+_local: "OrderedDict[str, Entry]" = OrderedDict()
 _local_guard = threading.Lock()
 # Striped locks: concurrent requests for the same cold key wait for the first
 # one instead of all running the same heavy query.
@@ -125,27 +138,28 @@ def _redis_failed(action: str, key: str, exc: Exception) -> None:
 
 def _local_get(key: str) -> Entry | None:
     with _local_guard:
-        hit = _local.get(key)
-        if hit is None:
+        entry = _local.get(key)
+        if entry is None:
             return None
-        if hit[0] <= time.monotonic():
+        if time.time() - entry.built_at >= CACHE_TTL_SECONDS + STALE_GRACE_SECONDS:
             del _local[key]
             return None
         _local.move_to_end(key)
-        return hit[1]
+        return entry
 
 
 def _local_set(key: str, entry: Entry) -> None:
     with _local_guard:
-        _local[key] = (time.monotonic() + CACHE_TTL_SECONDS, entry)
+        _local[key] = entry
         _local.move_to_end(key)
         while len(_local) > LOCAL_MAX_ENTRIES:
             _local.popitem(last=False)
 
 
 def _get(key: str) -> Entry | None:
+    """The stored entry for ``key``, fresh or stale (check ``is_fresh``)."""
     entry = _local_get(key)
-    if entry is not None:
+    if entry is not None and entry.is_fresh():
         return entry
     if _redis_available():
         try:
@@ -153,18 +167,19 @@ def _get(key: str) -> Entry | None:
         except redis.RedisError as exc:
             _redis_failed("getting", key, exc)
             blob = None
-        entry = _unpack(blob) if blob is not None else None
-        if entry is not None:
-            _local_set(key, entry)
-            return entry
-    return None
+        shared = _unpack(blob) if blob is not None else None
+        # Another replica may have rebuilt it: prefer the newest one.
+        if shared is not None and (entry is None or shared.built_at > entry.built_at):
+            _local_set(key, shared)
+            return shared
+    return entry
 
 
 def _set(key: str, entry: Entry) -> None:
     _local_set(key, entry)
     if _redis_available():
         try:
-            redis_client.set(KEY_PREFIX + key, _pack(entry), ex=CACHE_TTL_SECONDS)
+            redis_client.set(KEY_PREFIX + key, _pack(entry), ex=CACHE_TTL_SECONDS + STALE_GRACE_SECONDS)
         except redis.RedisError as exc:
             _redis_failed("setting", key, exc)
 
@@ -182,22 +197,32 @@ def _build_entry(payload: Any) -> Entry:
         etag=hashlib.blake2b(raw, digest_size=16).hexdigest(),
         gzip=gzip.compress(raw, compresslevel=6),
         brotli=brotli.compress(raw, quality=BROTLI_QUALITY),
+        built_at=time.time(),
     )
 
 
 def get_or_build(key: str, build: Callable[[], Any], force: bool = False) -> Entry:
-    """Return the cached entry for ``key``, building it on a miss."""
+    """Return the cached entry for ``key``, building it when missing or stale.
+
+    If building fails and a stale entry exists, the stale entry is returned
+    (unless ``force``: the warm-up wants to know that its rebuild failed).
+    """
     if not force:
         entry = _get(key)
-        if entry is not None:
+        if entry is not None and entry.is_fresh():
             return entry
     with _build_locks[zlib.crc32(key.encode()) % len(_build_locks)]:
-        if not force:
-            # Another request may have built it while this one was waiting.
-            entry = _get(key)
-            if entry is not None:
-                return entry
-        entry = _build_entry(build())
+        # Another request may have built it while this one was waiting.
+        current = _get(key)
+        if not force and current is not None and current.is_fresh():
+            return current
+        try:
+            entry = _build_entry(build())
+        except Exception as exc:
+            if not force and current is not None:
+                logger.warning("Serving stale %s: rebuild failed: %s", key, exc)
+                return current
+            raise
         _set(key, entry)
         return entry
 

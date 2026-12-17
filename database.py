@@ -18,7 +18,7 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
 
-def ensure_indexes() -> None:
+def ensure_indexes() -> bool:
     """Create the indexes that keep the most common filters fast.
 
     Called from the warm-up thread at startup (not at import time), so a slow
@@ -37,6 +37,8 @@ def ensure_indexes() -> None:
                 connection.execute(text(statement))
     except Exception as exc:  # defensive: never take the app down for an index
         logger.warning("Could not ensure performance indexes exist: %s", exc)
+        return False
+    return True
 
 
 def check_connection() -> None:

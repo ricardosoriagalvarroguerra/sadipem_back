@@ -34,6 +34,9 @@ Todos son `GET` y devuelven JSON.
 - Al arrancar, un hilo en segundo plano crea los índices si faltan y prepara
   las respuestas más usadas, que se recalculan antes de vencer.
 - Si Redis no está disponible, la caché sigue funcionando solo en memoria.
+- Si una respuesta vencida no se puede recalcular (por ejemplo, Postgres no
+  responde por un momento), se sigue sirviendo la versión anterior durante
+  hasta un día en vez de devolver un error.
 - Los datos nuevos cargados en la base aparecen solos en, como mucho,
   `CACHE_TTL_SECONDS`. Para verlos enseguida, borra la caché con las variables
   del servicio (por ejemplo con `railway run`) y reinicia el servicio:
