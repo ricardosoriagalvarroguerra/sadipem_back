@@ -24,11 +24,19 @@ Todos son `GET` y devuelven JSON.
 
 ## Rendimiento y caché
 
-- Cada respuesta se serializa y comprime con gzip una sola vez, y se guarda en
-  memoria y en Redis durante `CACHE_TTL_SECONDS` (1 hora por defecto).
+- Cada respuesta se serializa y comprime una sola vez, con brotli (para los
+  navegadores, que lo aceptan por HTTPS) y con gzip (para el resto), y se
+  guarda en memoria y en Redis durante `CACHE_TTL_SECONDS` (1 hora por defecto).
+- Las respuestas llevan `ETag`: si el navegador ya tiene la versión actual,
+  recibe un 304 sin cuerpo. Con `stale-while-revalidate`, al volver a una
+  página el navegador muestra al instante lo que tiene y revalida en segundo
+  plano.
 - Al arrancar, un hilo en segundo plano crea los índices si faltan y prepara
   las respuestas más usadas, que se recalculan antes de vencer.
 - Si Redis no está disponible, la caché sigue funcionando solo en memoria.
+- Si una respuesta vencida no se puede recalcular (por ejemplo, Postgres no
+  responde por un momento), se sigue sirviendo la versión anterior durante
+  hasta un día en vez de devolver un error.
 - Los datos nuevos cargados en la base aparecen solos en, como mucho,
   `CACHE_TTL_SECONDS`. Para verlos enseguida, borra la caché con las variables
   del servicio (por ejemplo con `railway run`) y reinicia el servicio:
