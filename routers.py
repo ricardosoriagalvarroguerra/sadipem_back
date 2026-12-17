@@ -1,4 +1,7 @@
 import logging
+import os
+import time
+from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request
@@ -12,6 +15,12 @@ import crud, schemas
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Process start, reported by /health so restarts can be told apart from the outside.
+STARTED_AT = time.time()
+STARTED_AT_ISO = datetime.fromtimestamp(STARTED_AT, timezone.utc).isoformat(timespec="seconds")
+# Railway sets this variable; the commit is public anyway (public repository).
+COMMIT = (os.getenv("RAILWAY_GIT_COMMIT_SHA") or "")[:7] or None
 
 def get_db():
     db = SessionLocal()
@@ -49,13 +58,21 @@ FilterParam = Annotated[str | None, Query(max_length=200)]
 
 @router.get("/health", include_in_schema=False)
 def health():
-    """Used by the Railway healthcheck: the app is up and can reach Postgres."""
+    """Used by the Railway healthcheck: the app is up and can reach Postgres.
+
+    ``started_at`` changes whenever the process restarts.
+    """
+    process = {
+        "started_at": STARTED_AT_ISO,
+        "uptime_seconds": int(time.time() - STARTED_AT),
+        "commit": COMMIT,
+    }
     try:
         check_connection()
     except Exception as exc:
         logger.warning("Health check failed: %s", exc)
-        return JSONResponse({"status": "error", "database": "unavailable"}, status_code=503)
-    return {"status": "ok"}
+        return JSONResponse({"status": "error", "database": "unavailable", **process}, status_code=503)
+    return {"status": "ok", **process}
 
 
 # The endpoints return the cached, already-serialized JSON directly, so the
