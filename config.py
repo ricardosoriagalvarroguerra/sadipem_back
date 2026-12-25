@@ -2,6 +2,7 @@
 
 Ver .env.example para la lista completa.
 """
+import logging
 import os
 
 from dotenv import load_dotenv
@@ -12,10 +13,17 @@ load_dotenv()
 
 
 def _int_env(name: str, default: int) -> int:
-    # Una variable vacía (p. ej. una referencia a un servicio borrado en Railway)
-    # usa el valor por defecto en vez de tumbar el arranque con int("").
-    value = os.getenv(name)
-    return int(value) if value else default
+    # Una variable vacía o que no es un número (p. ej. una referencia a un
+    # servicio borrado en Railway) usa el valor por defecto en vez de tumbar el
+    # arranque con int("").
+    value = (os.getenv(name) or "").strip()
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        logging.getLogger(__name__).warning("%s=%r no es un número: se usa %s", name, value, default)
+        return default
 
 
 def database_url() -> str:
@@ -44,11 +52,11 @@ def database_url() -> str:
 
 SQLALCHEMY_DATABASE_URL = database_url()
 
-# Configuración de Redis (variables que inyecta el servicio Redis de Railway)
-REDIS_HOST = os.getenv("REDISHOST", "localhost")
+# Redis es opcional: sin REDISHOST la caché funciona solo en memoria.
+REDIS_HOST = (os.getenv("REDISHOST") or "").strip() or None
 REDIS_PORT = _int_env("REDISPORT", 6379)
-REDIS_PASSWORD = os.getenv("REDISPASSWORD")
-REDIS_USER = os.getenv("REDISUSER")
+REDIS_PASSWORD = os.getenv("REDISPASSWORD") or os.getenv("REDIS_PASSWORD") or None
+REDIS_USER = os.getenv("REDISUSER") or os.getenv("REDIS_USER") or None
 
 # Caché de respuestas (segundos). Los datos casi no cambian, y las respuestas
 # más usadas se recalculan en segundo plano antes de vencer (ver warmup.py).

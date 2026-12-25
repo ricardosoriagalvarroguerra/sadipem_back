@@ -33,7 +33,9 @@ Todos son `GET` y devuelven JSON.
   plano.
 - Al arrancar, un hilo en segundo plano crea los índices si faltan y prepara
   las respuestas más usadas, que se recalculan antes de vencer.
-- Si Redis no está disponible, la caché sigue funcionando solo en memoria.
+- Redis es opcional (`REDISHOST`). En producción no se usa: la caché en
+  memoria alcanza con un solo servidor y se rellena en ~1 s al arrancar. Si
+  Redis no está configurado o no responde, la caché funciona solo en memoria.
 - Si una respuesta vencida no se puede recalcular (por ejemplo, Postgres no
   responde por un momento), se sigue sirviendo la versión anterior durante
   hasta un día en vez de devolver un error.

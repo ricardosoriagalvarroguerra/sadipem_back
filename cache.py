@@ -64,23 +64,27 @@ BROTLI_QUALITY = 9
 _MAGIC = b"SDP1"
 _HEADER = struct.Struct(">dHI")  # build time, ETag length, gzip length
 
-try:
-    redis_client = redis.Redis(
-        host=REDIS_HOST,
-        port=REDIS_PORT,
-        password=REDIS_PASSWORD,
-        username=REDIS_USER,
-        socket_connect_timeout=2,
-        socket_timeout=5,
-        # redis-py retries 10 times with exponential backoff by default: far too
-        # slow for a cache. One immediate retry covers a dropped connection.
-        retry=Retry(NoBackoff(), 1),
-    )
-    # Test the connection so a failure doesn't stop app startup
-    redis_client.ping()
-except redis.RedisError as exc:
-    logger.warning("Redis connection failed: %s", exc)
-    redis_client = None
+redis_client = None
+if REDIS_HOST:
+    try:
+        redis_client = redis.Redis(
+            host=REDIS_HOST,
+            port=REDIS_PORT,
+            password=REDIS_PASSWORD,
+            username=REDIS_USER,
+            socket_connect_timeout=2,
+            socket_timeout=5,
+            # redis-py retries 10 times with exponential backoff by default: far
+            # too slow for a cache. One immediate retry covers a dropped connection.
+            retry=Retry(NoBackoff(), 1),
+        )
+        # Test the connection so a failure doesn't stop app startup
+        redis_client.ping()
+    except redis.RedisError as exc:
+        logger.warning("Redis connection failed: %s", exc)
+        redis_client = None
+else:
+    logger.info("Redis not configured (REDISHOST empty): caching in memory only")
 
 
 @dataclass(frozen=True)
