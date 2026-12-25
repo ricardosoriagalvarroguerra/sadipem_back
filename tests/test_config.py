@@ -35,6 +35,13 @@ def test_local_password_with_special_characters(monkeypatch):
     assert url.host == "dbhost"
 
 
+def test_non_numeric_int_variable_uses_default(monkeypatch):
+    monkeypatch.setenv("REDISPORT", "${{Redis.REDISPORT}}")
+    assert config._int_env("REDISPORT", 6379) == 6379
+    monkeypatch.setenv("REDISPORT", " 6380 ")
+    assert config._int_env("REDISPORT", 6379) == 6380
+
+
 def test_empty_int_variable_uses_default(monkeypatch):
     monkeypatch.setenv("REDISPORT", "")
     assert config._int_env("REDISPORT", 6379) == 6379
